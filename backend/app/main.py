@@ -62,6 +62,16 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
+@app.get("/", tags=["Health"])
+def root():
+    return {
+        "app": settings.APP_NAME,
+        "status": "running",
+        "docs": "/docs",
+        "health": "/api/health",
+    }
+
+
 @app.get("/api/health", tags=["Health"])
 def health_check():
     return {
