@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import re
 from typing import Any, Dict, List, Tuple
@@ -7,7 +8,7 @@ import httpx
 from app.core.config import get_settings
 from app.schemas.all_schemas import AIAnalysisStructuredOutput
 
-
+logger = logging.getLogger("briefready.ai")
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 
@@ -37,6 +38,9 @@ async def _call_gemini_json(prompt: str, system_instruction: str = "") -> Tuple[
 
     async with httpx.AsyncClient(timeout=45.0) as client:
         resp = await client.post(url, json=payload)
+        if resp.status_code == 404 and settings.GEMINI_MODEL != "gemini-2.0-flash":
+            fallback_url = f"{GEMINI_API_BASE}/models/gemini-2.0-flash:generateContent?key={settings.GEMINI_API_KEY}"
+            resp = await client.post(fallback_url, json=payload)
         resp.raise_for_status()
         data = resp.json()
 
@@ -134,8 +138,16 @@ Return JSON matching this schema:
             prompt,
             system_instruction="You are a senior software requirements analyst. Output strictly valid JSON.",
         )
+        # Normalize clarification_questions if Gemini returns plain strings
+        cqs = raw_json.get("clarification_questions", [])
+        if isinstance(cqs, list):
+            raw_json["clarification_questions"] = [
+                q if isinstance(q, dict) else {"question_text": str(q), "context_reason": "", "category": "scope", "priority": "medium"}
+                for q in cqs
+            ]
         return AIAnalysisStructuredOutput.model_validate(raw_json), mode
-    except Exception:
+    except Exception as exc:
+        logger.warning("Gemini analyze_project_request failed (%s); using Demo Mode fallback.", exc)
         # Clearly labelled Demo Mode deterministic extraction from the user's actual input
         sentences = [s.strip() for s in re.split(r"[.\n;]+", raw_text) if len(s.strip()) > 12]
         func_reqs = []
