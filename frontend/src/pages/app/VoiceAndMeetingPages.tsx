@@ -12,11 +12,13 @@ export const VoiceToRequirementPage: React.FC = () => {
   const { showToast } = useToast();
 
   const [recording, setRecording] = useState(false);
+  const [language, setLanguage] = useState<'en' | 'ta'>('en');
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [transcript, setTranscript] = useState('');
   const [statusMsg, setStatusMsg] = useState('Ready to record client requirements.');
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recognitionRef = useRef<any>(null);
   const chunksRef = useRef<Blob[]>([]);
 
   const startRecording = async () => {
@@ -35,6 +37,33 @@ export const VoiceToRequirementPage: React.FC = () => {
       };
       recorder.start();
       mediaRecorderRef.current = recorder;
+
+      // Also start browser SpeechRecognition if supported as live fallback
+      const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (SpeechRec) {
+        const rec = new SpeechRec();
+        rec.continuous = true;
+        rec.interimResults = false;
+        rec.lang = language === 'ta' ? 'ta-IN' : 'en-US';
+        rec.onresult = (event: any) => {
+          let added = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            if (event.results[i].isFinal) {
+              added += event.results[i][0].transcript + ' ';
+            }
+          }
+          if (added.trim()) {
+            setTranscript((prev) => (prev ? `${prev} ${added.trim()}` : added.trim()));
+          }
+        };
+        try {
+          rec.start();
+          recognitionRef.current = rec;
+        } catch {
+          // Ignore if browser speech recognition cannot start
+        }
+      }
+
       setRecording(true);
       setStatusMsg('Recording in progress... Speak clearly.');
     } catch {
@@ -45,6 +74,11 @@ export const VoiceToRequirementPage: React.FC = () => {
 
   const stopRecording = () => {
     mediaRecorderRef.current?.stop();
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Ignore
+    }
     setRecording(false);
     setStatusMsg('Recording stopped. You can play it back or transcribe.');
   };
@@ -55,6 +89,7 @@ export const VoiceToRequirementPage: React.FC = () => {
       const blobToSend = audioBlob || new Blob(['demo'], { type: 'audio/webm' });
       fd.append('audio', blobToSend, 'voice-note.webm');
       fd.append('fallback_transcript', transcript);
+      fd.append('language', language);
       return (
         await api.post(`/voice/${projectId}/transcribe`, fd, {
           headers: { 'Content-Type': 'multipart/form-data' },
@@ -64,6 +99,9 @@ export const VoiceToRequirementPage: React.FC = () => {
     onSuccess: (res) => {
       setTranscript(res.transcript);
       showToast(`Transcribed via ${res.ai_mode} mode.`, 'success');
+    },
+    onError: (err: any) => {
+      showToast(err.response?.data?.detail || 'Transcription failed.', 'error');
     },
   });
 
@@ -98,6 +136,15 @@ export const VoiceToRequirementPage: React.FC = () => {
 
       <div className="br-card p-6 space-y-5">
         <div className="flex flex-wrap items-center gap-3">
+          <select
+            className="br-input w-40 text-xs"
+            value={language}
+            onChange={(e) => setLanguage(e.target.value as 'en' | 'ta')}
+            disabled={recording}
+          >
+            <option value="en">English (en-US)</option>
+            <option value="ta">Tamil (ta-IN)</option>
+          </select>
           {!recording ? (
             <button onClick={startRecording} className="br-btn-primary">
               <Mic className="w-4 h-4" /> Start Recording
