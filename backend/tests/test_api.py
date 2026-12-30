@@ -535,3 +535,29 @@ def test_evidence_verification_readiness_and_priority_questions():
     )
     hist = client.get(f"/api/requirements/{p_id}/history", headers=d_headers).json()
     assert len(hist) >= 1
+
+    # Voice transcription validation tests
+    empty_voice = client.post(
+        "/api/voice/transcribe",
+        headers=d_headers,
+        files={"audio": ("empty.webm", b"", "audio/webm")},
+    )
+    assert empty_voice.status_code == 400
+
+    bad_mime = client.post(
+        "/api/voice/transcribe",
+        headers=d_headers,
+        files={"audio": ("bad.txt", b"hello", "text/plain")},
+    )
+    assert bad_mime.status_code == 400
+
+    # Browser speech fallback works cleanly when GEMINI_API_KEY is not set
+    fb_voice = client.post(
+        "/api/voice/transcribe",
+        headers=d_headers,
+        files={"audio": ("note.webm", b"webm-bytes", "audio/webm;codecs=opus")},
+        data={"fallback_transcript": "I need a modern website for my bakery.", "language": "en"},
+    )
+    assert fb_voice.status_code == 200
+    assert fb_voice.json()["success"] is True
+    assert fb_voice.json()["transcription"] == "I need a modern website for my bakery."

@@ -1,131 +1,228 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Mic, Square, Send, Users, CheckCircle2, Sparkles } from 'lucide-react';
+import { Mic, Square, Send, Users, CheckCircle2, Sparkles, RefreshCw, AlertTriangle } from 'lucide-react';
 import { api } from '../../services/api';
 import { useToast } from '../../contexts/ToastContext';
 import { DemoModeBanner } from '../../components/DemoModeBanner';
+
+type VoiceState = 'idle' | 'recording' | 'stopped' | 'transcribing' | 'completed' | 'failed';
+
+function pickSupportedMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg'];
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) return mime;
+  }
+  return '';
+}
 
 export const VoiceToRequirementPage: React.FC = () => {
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const { showToast } = useToast();
 
-  const [recording, setRecording] = useState(false);
-  const [language, setLanguage] = useState<'en' | 'ta'>('en');
+  const [voiceState, setVoiceState] = useState<VoiceState>('idle');
+  const [language, setLanguage] = useState<'en' | 'ta' | 'hi' | 'ta-en'>('en');
+  const [durationSec, setDurationSec] = useState(0);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [transcript, setTranscript] = useState('');
   const [statusMsg, setStatusMsg] = useState('Ready to record client requirements.');
+  const [errorMsg, setErrorMsg] = useState('');
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recognitionRef = useRef<any>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const timerRef = useRef<number | null>(null);
+  const liveSpeechRef = useRef('');
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearInterval(timerRef.current);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      if (audioUrl) URL.revokeObjectURL(audioUrl);
+    };
+  }, [audioUrl]);
+
+  const transcribeMutation = useMutation({
+    mutationFn: async (blobArg?: Blob) => {
+      const targetBlob = blobArg || audioBlob;
+      if (!targetBlob || targetBlob.size === 0) {
+        throw new Error('Recorded audio is empty. Please record again.');
+      }
+      setVoiceState('transcribing');
+      setErrorMsg('');
+      setStatusMsg('Transcribing recorded audio...');
+
+      const fd = new FormData();
+      const ext = targetBlob.type.includes('mp4') ? 'm4a' : targetBlob.type.includes('ogg') ? 'ogg' : 'webm';
+      fd.append('audio', targetBlob, `voice-note.${ext}`);
+      fd.append('fallback_transcript', liveSpeechRef.current || transcript);
+      fd.append('language', language);
+      if (projectId) fd.append('project_id', projectId);
+
+      const { data } = await api.post('/voice/transcribe', fd, { timeout: 50000 });
+      return data;
+    },
+    onSuccess: (res) => {
+      const text = res.transcription || res.transcript || '';
+      setTranscript(text);
+      setVoiceState('completed');
+      setErrorMsg('');
+      setStatusMsg(res.message || `Transcription completed (${res.ai_mode} mode).`);
+      showToast('Transcription completed!', 'success');
+    },
+    onError: (err: any) => {
+      const msg =
+        err.response?.data?.detail ||
+        (err.code === 'ECONNABORTED' ? 'Transcription request timed out. Please retry.' : err.message) ||
+        'Transcription failed.';
+      setVoiceState('failed');
+      setErrorMsg(msg);
+      setStatusMsg('Transcription failed.');
+      showToast(msg, 'error');
+    },
+  });
 
   const startRecording = async () => {
+    if (voiceState === 'recording' || transcribeMutation.isPending) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      const msg = 'Your browser does not support MediaRecorder audio recording.';
+      setErrorMsg(msg);
+      setVoiceState('failed');
+      showToast(msg, 'error');
+      return;
+    }
+
+    setErrorMsg('');
+    liveSpeechRef.current = '';
+    setDurationSec(0);
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      streamRef.current = stream;
+      const mimeType = pickSupportedMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       chunksRef.current = [];
+
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
+        if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
       };
+
       recorder.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
+        if (timerRef.current) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        stream.getTracks().forEach((t) => t.stop());
+
+        const finalMime = recorder.mimeType || mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: finalMime });
+        if (blob.size === 0) {
+          setVoiceState('failed');
+          setErrorMsg('No audio data was captured. Please check your microphone and try again.');
+          setStatusMsg('Empty recording.');
+          return;
+        }
+
+        if (audioUrl) URL.revokeObjectURL(audioUrl);
         setAudioBlob(blob);
         setAudioUrl(URL.createObjectURL(blob));
-        stream.getTracks().forEach((t) => t.stop());
+        setVoiceState('stopped');
+        setStatusMsg('Recording stopped. Starting transcription...');
+
+        // Automatically transcribe as soon as recording stops
+        transcribeMutation.mutate(blob);
       };
-      recorder.start();
+
+      recorder.start(250);
       mediaRecorderRef.current = recorder;
 
-      // Also start browser SpeechRecognition if supported as live fallback
+      timerRef.current = window.setInterval(() => {
+        setDurationSec((s) => s + 1);
+      }, 1000);
+
+      // Browser SpeechRecognition live assist
       const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       if (SpeechRec) {
         const rec = new SpeechRec();
         rec.continuous = true;
         rec.interimResults = true;
-        rec.lang = language === 'ta' ? 'ta-IN' : 'en-US';
+        rec.lang = language === 'ta' || language === 'ta-en' ? 'ta-IN' : language === 'hi' ? 'hi-IN' : 'en-US';
         rec.onresult = (event: any) => {
-          let finalText = '';
+          let combined = '';
           for (let i = 0; i < event.results.length; i++) {
-            finalText += event.results[i][0].transcript + ' ';
+            combined += event.results[i][0].transcript + ' ';
           }
-          if (finalText.trim()) {
-            setTranscript(finalText.trim());
+          if (combined.trim()) {
+            liveSpeechRef.current = combined.trim();
+            setTranscript(combined.trim());
           }
         };
         try {
           rec.start();
           recognitionRef.current = rec;
         } catch {
-          // Ignore if browser speech recognition cannot start
+          // Ignore browser speech start errors
         }
       }
 
-      setRecording(true);
+      setVoiceState('recording');
       setStatusMsg('Recording in progress... Speak clearly.');
-    } catch {
-      setStatusMsg('Microphone permission denied or unavailable.');
-      showToast('Microphone permission is required to record audio.', 'error');
+    } catch (err: any) {
+      const denied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
+      const msg = denied
+        ? 'Microphone permission denied. Please allow microphone access in browser settings.'
+        : 'Unable to access microphone.';
+      setVoiceState('failed');
+      setErrorMsg(msg);
+      setStatusMsg(msg);
+      showToast(msg, 'error');
     }
   };
 
   const stopRecording = () => {
-    mediaRecorderRef.current?.stop();
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
     try {
       recognitionRef.current?.stop();
     } catch {
       // Ignore
     }
-    setRecording(false);
-    setStatusMsg('Recording stopped. You can play it back or transcribe.');
   };
-
-  const transcribeMutation = useMutation({
-    mutationFn: async () => {
-      const fd = new FormData();
-      const blobToSend = audioBlob || new Blob(['demo'], { type: 'audio/webm' });
-      fd.append('audio', blobToSend, 'voice-note.webm');
-      fd.append('fallback_transcript', transcript);
-      fd.append('language', language);
-      return (await api.post(`/voice/${projectId}/transcribe`, fd)).data;
-    },
-    onSuccess: (res) => {
-      setTranscript(res.transcript);
-      setStatusMsg(`Transcribed via ${res.ai_mode} mode.`);
-      showToast(`Transcribed via ${res.ai_mode} mode.`, 'success');
-    },
-    onError: (err: any) => {
-      const msg = err.response?.data?.detail || 'Transcription failed.';
-      setStatusMsg(msg);
-      showToast(msg, 'error');
-    },
-  });
 
   const sendToAnalysisMutation = useMutation({
     mutationFn: async () => {
       const fd = new FormData();
-      fd.append('raw_text', transcript);
+      fd.append('raw_text', transcript.trim());
       fd.append('source_type', 'voice');
       fd.append('run_analysis', 'true');
-      return (
-        await api.post(`/analysis/${projectId}/submit`, fd, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-        })
-      ).data;
+      return (await api.post(`/analysis/${projectId}/submit`, fd)).data;
     },
     onSuccess: (res) => {
       showToast(`Analyzed voice requirements (${res.requirements_created} extracted).`, 'success');
       navigate(`/app/projects/${projectId}/analysis`);
     },
+    onError: (err: any) => {
+      showToast(err.response?.data?.detail || 'Failed to run AI analysis.', 'error');
+    },
   });
+
+  const formatDuration = (sec: number) => {
+    const m = Math.floor(sec / 60).toString().padStart(2, '0');
+    const s = (sec % 60).toString().padStart(2, '0');
+    return `${m}:${s}`;
+  };
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold">Voice-to-Requirement Converter</h1>
         <p className="text-sm text-mutedOlive">
-          Record client calls or voice memos, review the transcription, and send to AI requirement analysis.
+          Record client calls or voice memos, automatically transcribe speech, edit text, and send to AI requirement analysis.
         </p>
       </div>
 
@@ -134,37 +231,66 @@ export const VoiceToRequirementPage: React.FC = () => {
       <div className="br-card p-6 space-y-5">
         <div className="flex flex-wrap items-center gap-3">
           <select
-            className="br-input w-40 text-xs"
+            className="br-input w-48 text-xs"
             value={language}
-            onChange={(e) => setLanguage(e.target.value as 'en' | 'ta')}
-            disabled={recording}
+            onChange={(e) => setLanguage(e.target.value as any)}
+            disabled={voiceState === 'recording' || transcribeMutation.isPending}
           >
             <option value="en">English (en-US)</option>
             <option value="ta">Tamil (ta-IN)</option>
+            <option value="hi">Hindi (hi-IN)</option>
+            <option value="ta-en">Tanglish (Tamil + English)</option>
           </select>
-          {!recording ? (
-            <button onClick={startRecording} className="br-btn-primary">
+
+          {voiceState !== 'recording' ? (
+            <button
+              onClick={startRecording}
+              disabled={transcribeMutation.isPending}
+              className="br-btn-primary"
+            >
               <Mic className="w-4 h-4" /> Start Recording
             </button>
           ) : (
             <button onClick={stopRecording} className="br-btn-accent">
-              <Square className="w-4 h-4" /> Stop Recording
+              <Square className="w-4 h-4" /> Stop Recording ({formatDuration(durationSec)})
             </button>
           )}
-          <button
-            onClick={() => transcribeMutation.mutate()}
-            disabled={transcribeMutation.isPending}
-            className="br-btn-secondary"
-          >
-            <Sparkles className="w-4 h-4 text-emeraldAccent" />
-            {transcribeMutation.isPending ? 'Transcribing...' : 'Transcribe Audio'}
-          </button>
-          <span className="text-xs text-mutedOlive">{statusMsg}</span>
+
+          {audioBlob && voiceState !== 'recording' && (
+            <button
+              onClick={() => transcribeMutation.mutate(audioBlob)}
+              disabled={transcribeMutation.isPending}
+              className="br-btn-secondary"
+            >
+              {voiceState === 'failed' ? (
+                <>
+                  <RefreshCw className="w-4 h-4" /> Retry Transcription
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4 text-emeraldAccent" />
+                  {transcribeMutation.isPending ? 'Transcribing...' : 'Re-Transcribe Audio'}
+                </>
+              )}
+            </button>
+          )}
+
+          <span className="text-xs text-mutedOlive">
+            {voiceState === 'transcribing' ? '⏳ ' : ''}
+            {statusMsg}
+          </span>
         </div>
+
+        {errorMsg && (
+          <div className="flex items-center gap-2 p-3 rounded-lg bg-[#FDF3EC] border border-mutedOrange/40 text-xs text-charcoal">
+            <AlertTriangle className="w-4 h-4 text-mutedOrange shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
 
         {audioUrl && (
           <div>
-            <label className="br-label">Recorded Playback</label>
+            <label className="br-label">Recorded Audio Playback ({formatDuration(durationSec)})</label>
             <audio controls src={audioUrl} className="w-full" />
           </div>
         )}
@@ -174,14 +300,18 @@ export const VoiceToRequirementPage: React.FC = () => {
           <textarea
             rows={6}
             className="br-input"
-            placeholder="Transcribed text appears here (or type/edit manually)..."
+            placeholder="Your transcribed speech will appear here automatically after recording stops (or type/edit manually)..."
             value={transcript}
             onChange={(e) => setTranscript(e.target.value)}
           />
         </div>
 
         <button
-          disabled={transcript.trim().length < 10 || sendToAnalysisMutation.isPending}
+          disabled={
+            transcript.trim().length < 5 ||
+            transcribeMutation.isPending ||
+            sendToAnalysisMutation.isPending
+          }
           onClick={() => sendToAnalysisMutation.mutate()}
           className="br-btn-primary"
         >
