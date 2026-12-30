@@ -43,17 +43,15 @@ export const VoiceToRequirementPage: React.FC = () => {
       if (SpeechRec) {
         const rec = new SpeechRec();
         rec.continuous = true;
-        rec.interimResults = false;
+        rec.interimResults = true;
         rec.lang = language === 'ta' ? 'ta-IN' : 'en-US';
         rec.onresult = (event: any) => {
-          let added = '';
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            if (event.results[i].isFinal) {
-              added += event.results[i][0].transcript + ' ';
-            }
+          let finalText = '';
+          for (let i = 0; i < event.results.length; i++) {
+            finalText += event.results[i][0].transcript + ' ';
           }
-          if (added.trim()) {
-            setTranscript((prev) => (prev ? `${prev} ${added.trim()}` : added.trim()));
+          if (finalText.trim()) {
+            setTranscript(finalText.trim());
           }
         };
         try {
@@ -90,18 +88,17 @@ export const VoiceToRequirementPage: React.FC = () => {
       fd.append('audio', blobToSend, 'voice-note.webm');
       fd.append('fallback_transcript', transcript);
       fd.append('language', language);
-      return (
-        await api.post(`/voice/${projectId}/transcribe`, fd, {
-          headers: { 'Content-Type': 'multipart/form-data' },
-        })
-      ).data;
+      return (await api.post(`/voice/${projectId}/transcribe`, fd)).data;
     },
     onSuccess: (res) => {
       setTranscript(res.transcript);
+      setStatusMsg(`Transcribed via ${res.ai_mode} mode.`);
       showToast(`Transcribed via ${res.ai_mode} mode.`, 'success');
     },
     onError: (err: any) => {
-      showToast(err.response?.data?.detail || 'Transcription failed.', 'error');
+      const msg = err.response?.data?.detail || 'Transcription failed.';
+      setStatusMsg(msg);
+      showToast(msg, 'error');
     },
   });
 
