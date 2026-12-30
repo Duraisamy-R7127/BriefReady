@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import get_settings
 from app.core.rate_limit import enforce_rate_limit
+from sqlalchemy import text
 from app.database.session import Base, engine
 from app.routers import (
     analysis,
@@ -34,8 +35,32 @@ logger = logging.getLogger("briefready")
 
 settings = get_settings()
 
-# Ensure tables exist in local/dev SQLite or configured DB
+# Ensure tables and incremental columns exist in local SQLite or Supabase PostgreSQL
 Base.metadata.create_all(bind=engine)
+
+
+def _ensure_incremental_columns() -> None:
+    if engine.dialect.name != "postgresql":
+        return
+    stmts = [
+        "ALTER TABLE requirements ADD COLUMN IF NOT EXISTS original_quote TEXT DEFAULT '';",
+        "ALTER TABLE requirements ADD COLUMN IF NOT EXISTS verification_status VARCHAR(32) DEFAULT 'unverified';",
+        "ALTER TABLE requirements ADD COLUMN IF NOT EXISTS confidence_score DOUBLE PRECISION DEFAULT 0.0;",
+        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS problem_statement TEXT DEFAULT '';",
+        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS known_features TEXT DEFAULT '';",
+        "ALTER TABLE submissions ADD COLUMN IF NOT EXISTS client_status VARCHAR(32) DEFAULT 'pending_review';",
+        "ALTER TABLE submissions ADD COLUMN IF NOT EXISTS client_feedback TEXT DEFAULT '';",
+        "ALTER TABLE submissions ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;",
+    ]
+    with engine.begin() as conn:
+        for s in stmts:
+            try:
+                conn.execute(text(s))
+            except Exception as exc:
+                logger.warning("Schema sync note: %s", exc)
+
+
+_ensure_incremental_columns()
 
 app = FastAPI(
     title="BriefReady API",
