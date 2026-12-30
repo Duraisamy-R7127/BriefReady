@@ -9,7 +9,7 @@ from app.core.config import get_settings
 from app.core.security import get_current_user, verify_project_access
 from app.database.session import get_db
 from app.models.all_models import Profile
-from app.services.ai_service import GEMINI_API_BASE
+from app.services.ai_service import build_gemini_url
 
 logger = logging.getLogger("briefready.voice")
 router = APIRouter(prefix="/api/voice", tags=["Voice-to-Requirement"])
@@ -56,9 +56,10 @@ async def _handle_transcription(
     gemini_error = ""
 
     if settings.is_gemini_configured:
+        api_key = settings.GEMINI_API_KEY.strip()
+        headers = {"x-goog-api-key": api_key}
         b64_audio = base64.b64encode(content).decode("utf-8")
         instruction = LANGUAGE_PROMPTS.get(language, LANGUAGE_PROMPTS["en"])
-        url = f"{GEMINI_API_BASE}/models/{settings.GEMINI_MODEL}:generateContent?key={settings.GEMINI_API_KEY}"
         payload = {
             "contents": [
                 {
@@ -70,12 +71,19 @@ async def _handle_transcription(
                 }
             ]
         }
+        models_to_try = [settings.GEMINI_MODEL]
+        for fallback_model in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            if fallback_model not in models_to_try:
+                models_to_try.append(fallback_model)
         try:
             async with httpx.AsyncClient(timeout=45.0) as client:
-                resp = await client.post(url, json=payload)
-                if resp.status_code == 404 and settings.GEMINI_MODEL != "gemini-2.0-flash":
-                    fallback_url = f"{GEMINI_API_BASE}/models/gemini-2.0-flash:generateContent?key={settings.GEMINI_API_KEY}"
-                    resp = await client.post(fallback_url, json=payload)
+                resp = None
+                for model_name in models_to_try:
+                    url = build_gemini_url(model_name, "generateContent", api_key)
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code != 404:
+                        break
+                assert resp is not None
                 if resp.status_code in {401, 403}:
                     raise HTTPException(
                         status_code=502,

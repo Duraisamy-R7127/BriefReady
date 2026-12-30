@@ -11,6 +11,14 @@ from app.schemas.all_schemas import AIAnalysisStructuredOutput
 
 logger = logging.getLogger("briefready.ai")
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+VERTEX_EXPRESS_API_BASE = "https://aiplatform.googleapis.com/v1/publishers/google"
+
+
+def build_gemini_url(model: str, action: str, api_key: str) -> str:
+    """Route AQ.* Vertex AI Express Mode keys to aiplatform.googleapis.com and AIza* keys to generativelanguage.googleapis.com."""
+    if api_key.strip().startswith("AQ."):
+        return f"{VERTEX_EXPRESS_API_BASE}/models/{model}:{action}"
+    return f"{GEMINI_API_BASE}/models/{model}:{action}"
 
 
 def _extract_json_block(text: str) -> Dict[str, Any]:
@@ -26,7 +34,8 @@ async def _call_gemini_json(prompt: str, system_instruction: str = "") -> Tuple[
     if not settings.is_gemini_configured:
         raise RuntimeError("GEMINI_API_KEY_MISSING")
 
-    url = f"{GEMINI_API_BASE}/models/{settings.GEMINI_MODEL}:generateContent?key={settings.GEMINI_API_KEY}"
+    api_key = settings.GEMINI_API_KEY.strip()
+    headers = {"x-goog-api-key": api_key}
     payload: Dict[str, Any] = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -37,11 +46,19 @@ async def _call_gemini_json(prompt: str, system_instruction: str = "") -> Tuple[
     if system_instruction:
         payload["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
+    models_to_try = [settings.GEMINI_MODEL]
+    for fallback_model in ("gemini-2.5-flash", "gemini-2.0-flash"):
+        if fallback_model not in models_to_try:
+            models_to_try.append(fallback_model)
+
     async with httpx.AsyncClient(timeout=45.0) as client:
-        resp = await client.post(url, json=payload)
-        if resp.status_code == 404 and settings.GEMINI_MODEL != "gemini-2.0-flash":
-            fallback_url = f"{GEMINI_API_BASE}/models/gemini-2.0-flash:generateContent?key={settings.GEMINI_API_KEY}"
-            resp = await client.post(fallback_url, json=payload)
+        resp = None
+        for model_name in models_to_try:
+            url = build_gemini_url(model_name, "generateContent", api_key)
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code != 404:
+                break
+        assert resp is not None
         resp.raise_for_status()
         data = resp.json()
 
@@ -55,14 +72,15 @@ async def _call_gemini_json(prompt: str, system_instruction: str = "") -> Tuple[
 async def get_text_embedding(text: str) -> Tuple[List[float], str]:
     settings = get_settings()
     if settings.is_gemini_configured:
-        url = f"{GEMINI_API_BASE}/models/{settings.GEMINI_EMBEDDING_MODEL}:embedContent?key={settings.GEMINI_API_KEY}"
+        api_key = settings.GEMINI_API_KEY.strip()
+        url = build_gemini_url(settings.GEMINI_EMBEDDING_MODEL, "embedContent", api_key)
         payload = {
             "model": f"models/{settings.GEMINI_EMBEDDING_MODEL}",
             "content": {"parts": [{"text": text[:4000]}]},
         }
         try:
             async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.post(url, json=payload)
+                resp = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
                 resp.raise_for_status()
                 values = resp.json().get("embedding", {}).get("values", [])
                 if values:
