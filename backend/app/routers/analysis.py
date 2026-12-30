@@ -117,6 +117,7 @@ async def submit_and_analyze_request(
     req_record.ai_mode = ai_mode
 
     created_reqs = 0
+    first_unclear_id = None
     for item in [*analysis.functional_requirements, *analysis.non_functional_requirements]:
         vec, _ = await get_text_embedding(f"{item.title} {item.description}")
         r = Requirement(
@@ -130,19 +131,30 @@ async def submit_and_analyze_request(
             source="ai_extracted",
             ai_rationale=item.ai_rationale,
             is_confirmed_by_human=False,
+            original_quote=item.original_quote,
+            verification_status=item.verification_status,
+            confidence_score=item.confidence_score,
             embedding_vector=vec,
         )
         db.add(r)
+        db.flush()
+        if first_unclear_id is None and r.classification in {"unclear", "missing"}:
+            first_unclear_id = r.id
         created_reqs += 1
 
     created_qs = 0
     for q in analysis.clarification_questions:
+        raw_prio = q.get("priority", "important").lower()
+        norm_prio = {"high": "critical", "medium": "important", "low": "optional"}.get(raw_prio, raw_prio)
+        if norm_prio not in {"critical", "important", "optional"}:
+            norm_prio = "important"
         cq = ClarificationQuestion(
             project_id=project_id,
+            requirement_id=first_unclear_id,
             question_text=q.get("question_text", "Please clarify this requirement."),
             context_reason=q.get("context_reason", ""),
             category=q.get("category", "general"),
-            priority=q.get("priority", "medium") if q.get("priority") in {"high", "medium", "low"} else "medium",
+            priority=norm_prio,
             status="open",
             is_custom=False,
         )

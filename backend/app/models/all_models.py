@@ -121,7 +121,23 @@ class Requirement(Base, TimestampMixin):
     source = Column(String(32), default="ai_extracted", nullable=False)
     ai_rationale = Column(Text, default="")
     is_confirmed_by_human = Column(Boolean, default=False, nullable=False)
+    original_quote = Column(Text, default="")
+    verification_status = Column(String(32), default="unverified", nullable=False)
+    confidence_score = Column(Float, default=0.0, nullable=False)
     embedding_vector = Column(JSON, nullable=True)
+
+
+class RequirementHistory(Base):
+    __tablename__ = "requirement_history"
+
+    id = Column(String(36), primary_key=True, default=gen_uuid)
+    requirement_id = Column(String(36), ForeignKey("requirements.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    previous_value = Column(JSON, default=dict, nullable=False)
+    updated_value = Column(JSON, default=dict, nullable=False)
+    change_reason = Column(Text, default="")
+    changed_by = Column(String(36), ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True)
+    changed_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
 class ClarificationQuestion(Base, TimestampMixin):

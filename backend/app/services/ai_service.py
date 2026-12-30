@@ -90,6 +90,29 @@ def cosine_similarity(a: List[float], b: List[float]) -> float:
     return max(0.0, min(1.0, dot / (na * nb)))
 
 
+def verify_quote_in_request(quote: str, original_text: str) -> bool:
+    if not quote or not quote.strip() or not original_text:
+        return False
+    norm_q = re.sub(r"\s+", " ", quote.strip().lower())
+    norm_orig = re.sub(r"\s+", " ", original_text.lower())
+    return len(norm_q) >= 3 and norm_q in norm_orig
+
+
+def _enforce_evidence_rules(output: AIAnalysisStructuredOutput, original_text: str) -> AIAnalysisStructuredOutput:
+    for req in [*output.functional_requirements, *output.non_functional_requirements]:
+        has_quote = verify_quote_in_request(req.original_quote, original_text)
+        if has_quote:
+            req.verification_status = "verified"
+        else:
+            req.verification_status = "unsupported"
+            if req.classification == "confirmed":
+                req.classification = "unclear"
+                req.ai_rationale = (
+                    f"{req.ai_rationale} [Flagged: No verbatim supporting quote found in original request.]"
+                ).strip()
+    return output
+
+
 async def analyze_project_request(
     project_title: str,
     category: str,
@@ -115,10 +138,10 @@ Return JSON matching this schema:
 {{
   "objectives": ["string"],
   "functional_requirements": [
-    {{"title": "string", "description": "string", "req_type": "functional", "classification": "confirmed|unclear|missing", "priority": "critical|high|medium|low", "ai_rationale": "string"}}
+    {{"title": "string", "description": "string", "req_type": "functional", "classification": "confirmed|unclear|missing", "priority": "critical|high|medium|low", "ai_rationale": "string", "original_quote": "exact verbatim substring from Client Request or empty string if missing", "confidence_score": 0.85}}
   ],
   "non_functional_requirements": [
-    {{"title": "string", "description": "string", "req_type": "non_functional", "classification": "confirmed|unclear|missing", "priority": "high|medium|low", "ai_rationale": "string"}}
+    {{"title": "string", "description": "string", "req_type": "non_functional", "classification": "confirmed|unclear|missing", "priority": "high|medium|low", "ai_rationale": "string", "original_quote": "exact verbatim substring from Client Request or empty string if missing", "confidence_score": 0.75}}
   ],
   "user_roles": ["string"],
   "modules": ["string"],
@@ -129,37 +152,40 @@ Return JSON matching this schema:
   "deliverables": ["string"],
   "missing_areas": ["string"],
   "clarification_questions": [
-    {{"question_text": "string", "context_reason": "string", "category": "scope|security|ux|integration|timeline", "priority": "high|medium|low"}}
+    {{"question_text": "string", "context_reason": "string", "category": "scope|security|ux|integration|timeline", "priority": "critical|important|optional"}}
   ]
 }}
 """
     try:
         raw_json, mode = await _call_gemini_json(
             prompt,
-            system_instruction="You are a senior software requirements analyst. Output strictly valid JSON.",
+            system_instruction="You are a senior software requirements analyst. Output strictly valid JSON. Include exact verbatim quotes from the Client Request in original_quote.",
         )
         # Normalize clarification_questions if Gemini returns plain strings
         cqs = raw_json.get("clarification_questions", [])
         if isinstance(cqs, list):
             raw_json["clarification_questions"] = [
-                q if isinstance(q, dict) else {"question_text": str(q), "context_reason": "", "category": "scope", "priority": "medium"}
+                q if isinstance(q, dict) else {"question_text": str(q), "context_reason": "", "category": "scope", "priority": "important"}
                 for q in cqs
             ]
-        return AIAnalysisStructuredOutput.model_validate(raw_json), mode
+        parsed = AIAnalysisStructuredOutput.model_validate(raw_json)
+        return _enforce_evidence_rules(parsed, raw_text), mode
     except Exception as exc:
         logger.warning("Gemini analyze_project_request failed (%s); using Demo Mode fallback.", exc)
-        # Clearly labelled Demo Mode deterministic extraction from the user's actual input
-        sentences = [s.strip() for s in re.split(r"[.\n;]+", raw_text) if len(s.strip()) > 12]
+        # Clearly labelled Demo Mode deterministic extraction using verbatim quotes from raw_text
+        sentences = [s.strip() for s in re.split(r"[.\n;]+", raw_text) if len(s.strip()) > 10]
         func_reqs = []
         for idx, s in enumerate(sentences[:6]):
-            is_clear = len(s.split()) >= 7 and not any(w in s.lower() for w in ["maybe", "etc", "tbd", "something", "somehow"])
+            is_clear = len(s.split()) >= 6 and not any(w in s.lower() for w in ["maybe", "etc", "tbd", "something", "somehow", "modern", "quickly"])
             func_reqs.append({
                 "title": f"Requirement {idx + 1}: {s[:52].strip()}",
                 "description": s,
                 "req_type": "functional",
                 "classification": "confirmed" if is_clear else "unclear",
                 "priority": "high" if idx < 2 else "medium",
-                "ai_rationale": "Demo Mode: Extracted from client request text. Verify with client before locking scope.",
+                "ai_rationale": "Demo Mode: Extracted directly from client request text.",
+                "original_quote": s,
+                "confidence_score": 0.9 if is_clear else 0.55,
             })
         if not func_reqs:
             func_reqs.append({
@@ -169,6 +195,8 @@ Return JSON matching this schema:
                 "classification": "unclear",
                 "priority": "high",
                 "ai_rationale": "Demo Mode: Request is brief and needs structured elaboration.",
+                "original_quote": raw_text[:120].strip(),
+                "confidence_score": 0.5,
             })
 
         non_func = [
@@ -179,6 +207,8 @@ Return JSON matching this schema:
                 "classification": "missing" if "auth" not in raw_text.lower() else "confirmed",
                 "priority": "high",
                 "ai_rationale": "Demo Mode: Security expectations must be explicitly confirmed.",
+                "original_quote": "auth" if "auth" in raw_text.lower() else "",
+                "confidence_score": 0.4,
             },
             {
                 "title": "Performance & Responsiveness",
@@ -187,6 +217,8 @@ Return JSON matching this schema:
                 "classification": "missing",
                 "priority": "medium",
                 "ai_rationale": "Demo Mode: Non-functional SLAs were not explicitly specified.",
+                "original_quote": "",
+                "confidence_score": 0.35,
             },
         ]
 
@@ -199,19 +231,19 @@ Return JSON matching this schema:
                 "question_text": "What user roles and permission levels are required at launch?",
                 "context_reason": "Role boundaries determine authentication and authorization rules.",
                 "category": "security",
-                "priority": "high",
+                "priority": "critical",
             },
             {
                 "question_text": "Are there third-party integrations (payments, email, CRM, or SSO) needed in Phase 1?",
                 "context_reason": "External integrations significantly affect timeline and effort.",
                 "category": "integration",
-                "priority": "high",
+                "priority": "important",
             },
             {
-                "question_text": "What is the target launch date and what defines acceptance for v1.0?",
-                "context_reason": "Clarifies delivery milestones and acceptance criteria.",
-                "category": "timeline",
-                "priority": "medium",
+                "question_text": "Are there secondary visual preferences or micro-animations you prefer?",
+                "context_reason": "Helps polish UI details after core scope is locked.",
+                "category": "ux",
+                "priority": "optional",
             },
         ]
 
@@ -229,7 +261,7 @@ Return JSON matching this schema:
             missing_areas=["Exact SLA targets", "Third-party API credentials", "Data retention policy"],
             clarification_questions=questions,
         )
-        return demo_out, "demo"
+        return _enforce_evidence_rules(demo_out, raw_text), "demo"
 
 
 async def generate_brief_content(

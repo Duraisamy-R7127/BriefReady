@@ -157,6 +157,9 @@ class AnalyzedRequirementItem(BaseModel):
     classification: str = "unclear"
     priority: str = "medium"
     ai_rationale: str = ""
+    original_quote: str = ""
+    confidence_score: float = 0.75
+    verification_status: str = "unverified"
 
 
 class AIAnalysisStructuredOutput(BaseModel):
@@ -190,6 +193,9 @@ class RequirementUpdate(BaseModel):
     classification: Optional[str] = None
     priority: Optional[str] = None
     is_confirmed_by_human: Optional[bool] = None
+    original_quote: Optional[str] = None
+    verification_status: Optional[str] = None
+    change_reason: str = "Manual requirement update"
 
 
 # --- Questions & Responses ---

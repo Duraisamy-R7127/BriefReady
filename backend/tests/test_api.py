@@ -461,3 +461,77 @@ def test_rbac_client_and_developer_portal_workflow():
     )
     assert fin.status_code == 200
     assert client.get(f"/api/projects/{p_id}", headers=client_headers).json()["status"] == "COMPLETED"
+
+
+def test_evidence_verification_readiness_and_priority_questions():
+    rate_limiter._hits.clear()
+    from app.services.ai_service import _enforce_evidence_rules, verify_quote_in_request
+    from app.schemas.all_schemas import AIAnalysisStructuredOutput, AnalyzedRequirementItem
+
+    orig = "I need a modern website for my bakery with cake photos, quickly."
+    assert verify_quote_in_request("website for my bakery", orig) is True
+    assert verify_quote_in_request("online payment checkout", orig) is False
+
+    # Unsupported quote cannot remain 'confirmed'
+    sample = AIAnalysisStructuredOutput(
+        functional_requirements=[
+            AnalyzedRequirementItem(
+                title="Bakery Website",
+                description="Website for bakery",
+                classification="confirmed",
+                original_quote="website for my bakery",
+            ),
+            AnalyzedRequirementItem(
+                title="Fabricated Confirmed Item",
+                description="AI guessed this",
+                classification="confirmed",
+                original_quote="nonexistent quote",
+            ),
+        ]
+    )
+    checked = _enforce_evidence_rules(sample, orig)
+    assert checked.functional_requirements[0].verification_status == "verified"
+    assert checked.functional_requirements[0].classification == "confirmed"
+    assert checked.functional_requirements[1].verification_status == "unsupported"
+    assert checked.functional_requirements[1].classification == "unclear"
+
+    # Empty project readiness
+    c_headers = _register_and_login("ev_client@example.com", "Ev Client", role="client")
+    d_headers = _register_and_login("ev_dev@example.com", "Ev Dev", role="developer")
+    p_id = client.post(
+        "/api/projects",
+        headers=c_headers,
+        json={"title": "Bakery Site", "description": orig, "is_open_for_developers": True},
+    ).json()["id"]
+    empty_r = client.get(f"/api/requirements/{p_id}/readiness", headers=c_headers).json()
+    assert empty_r["readiness_percentage"] == 0
+    assert empty_r["readiness_label"] == "Not analysed"
+
+    assert client.post(f"/api/developer/available-projects/{p_id}/accept", headers=d_headers, json={}).status_code == 200
+    assert (
+        client.post(
+            f"/api/analysis/{p_id}/submit",
+            headers=d_headers,
+            data={"raw_text": orig, "run_analysis": "true"},
+        ).status_code
+        == 201
+    )
+
+    r_before = client.get(f"/api/requirements/{p_id}/readiness", headers=d_headers).json()
+    assert r_before["total_requirements"] >= 1
+    assert r_before["critical_pending_questions"] >= 1
+
+    # Answering a linked critical question updates requirement & records RequirementHistory
+    qs = client.get(f"/api/questions/{p_id}", headers=c_headers).json()
+    assert any(q["priority"] == "critical" for q in qs)
+    linked_q = next((q for q in qs if q["requirement_id"]), qs[0])
+    assert (
+        client.post(
+            f"/api/questions/{p_id}/{linked_q['id']}/responses",
+            headers=c_headers,
+            json={"responder_name": "Ev Client", "response_text": "Yes, online cake ordering is required."},
+        ).status_code
+        == 201
+    )
+    hist = client.get(f"/api/requirements/{p_id}/history", headers=d_headers).json()
+    assert len(hist) >= 1

@@ -8,6 +8,7 @@ from app.models.all_models import (
     ClientResponse,
     Profile,
     Requirement,
+    RequirementHistory,
 )
 from app.schemas.all_schemas import (
     ClientResponseCreate,
@@ -49,15 +50,22 @@ def list_questions(
             }
         )
 
+    reqs_map = {
+        r.id: r.title
+        for r in db.query(Requirement).filter(Requirement.project_id == project_id).all()
+    }
+    prio_map = {"high": "critical", "medium": "important", "low": "optional"}
+
     return [
         {
             "id": q.id,
             "project_id": q.project_id,
             "requirement_id": q.requirement_id,
+            "requirement_title": reqs_map.get(q.requirement_id, "") if q.requirement_id else "",
             "question_text": q.question_text,
             "context_reason": q.context_reason,
             "category": q.category,
-            "priority": q.priority,
+            "priority": prio_map.get(q.priority, q.priority),
             "status": q.status,
             "is_custom": q.is_custom,
             "created_at": q.created_at.isoformat(),
@@ -121,7 +129,7 @@ def regenerate_questions(
                     question_text=q_text,
                     context_reason=f"Requirement is currently marked as '{req.classification}'.",
                     category="scope",
-                    priority="high" if req.priority in {"critical", "high"} else "medium",
+                    priority="critical" if req.priority in {"critical", "high"} else "important",
                     status="open",
                     is_custom=False,
                 )
@@ -200,6 +208,39 @@ def add_client_response(
     )
     q.status = "answered"
     db.add(resp)
+
+    # Update related requirement & record history when a valid response is received
+    if q.requirement_id:
+        rel_req = (
+            db.query(Requirement)
+            .filter(Requirement.id == q.requirement_id, Requirement.project_id == project_id)
+            .first()
+        )
+        if rel_req:
+            prev_val = {
+                "classification": rel_req.classification,
+                "ai_rationale": rel_req.ai_rationale,
+            }
+            rel_req.classification = "confirmed"
+            rel_req.is_confirmed_by_human = True
+            if rel_req.verification_status != "verified":
+                rel_req.verification_status = "human_confirmed"
+            rel_req.ai_rationale = (
+                f"{rel_req.ai_rationale} [Client Answer: {payload.response_text.strip()}]"
+            ).strip()
+            db.add(
+                RequirementHistory(
+                    requirement_id=rel_req.id,
+                    project_id=project_id,
+                    previous_value=prev_val,
+                    updated_value={
+                        "classification": rel_req.classification,
+                        "ai_rationale": rel_req.ai_rationale,
+                    },
+                    change_reason=f"Clarification question answered by {payload.responder_name.strip()}",
+                    changed_by=current_user.id,
+                )
+            )
     if project.assigned_developer_id and project.assigned_developer_id != current_user.id:
         create_notification(
             db,

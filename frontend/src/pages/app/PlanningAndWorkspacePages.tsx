@@ -5,6 +5,7 @@ import { Sparkles, Plus, Calendar, CheckCircle2, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { Milestone, ProjectTask } from '../../types';
 import { useToast } from '../../contexts/ToastContext';
+import { ReadinessMeter } from '../../components/ReadinessMeter';
 
 export const ProjectPlanningPage: React.FC = () => {
   const { projectId } = useParams<{ projectId: string }>();
@@ -406,6 +407,8 @@ export const ClientProjectProgressPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {projectId && <ReadinessMeter projectId={projectId} />}
 
       {/* Upcoming Milestones */}
       <div className="br-card p-6 space-y-4">

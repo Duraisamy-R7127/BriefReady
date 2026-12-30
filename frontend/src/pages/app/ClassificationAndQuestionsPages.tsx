@@ -11,6 +11,7 @@ import {
   RefreshCw,
   MessageSquare,
   ArrowRight,
+  Copy,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAuth } from '../../contexts/AuthContext';
@@ -203,6 +204,9 @@ export const ClientQuestionsPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const [customQ, setCustomQ] = useState('');
+  const [customPrio, setCustomPrio] = useState<'critical' | 'important' | 'optional'>('important');
+  const [prioFilter, setPrioFilter] = useState<'all' | 'critical' | 'important' | 'optional'>('all');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [answerMap, setAnswerMap] = useState<Record<string, string>>({});
 
   const { data: questions = [], isLoading } = useQuery<ClarificationQuestion[]>({
@@ -212,10 +216,11 @@ export const ClientQuestionsPage: React.FC = () => {
 
   const addQ = useMutation({
     mutationFn: async () =>
-      api.post(`/questions/${projectId}`, { question_text: customQ, category: 'general', priority: 'medium' }),
+      api.post(`/questions/${projectId}`, { question_text: customQ, category: 'general', priority: customPrio }),
     onSuccess: () => {
       setCustomQ('');
       queryClient.invalidateQueries({ queryKey: ['questions', projectId] });
+      queryClient.invalidateQueries({ queryKey: ['readiness', projectId] });
       showToast('Custom question added.', 'success');
     },
   });
@@ -224,24 +229,55 @@ export const ClientQuestionsPage: React.FC = () => {
     mutationFn: async () => (await api.post(`/questions/${projectId}/regenerate`)).data,
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['questions', projectId] });
+      queryClient.invalidateQueries({ queryKey: ['readiness', projectId] });
       showToast(`Generated ${res.created} new clarification questions.`, 'success');
     },
   });
 
   const submitAnswer = useMutation({
     mutationFn: async ({ qId, text }: { qId: string; text: string }) =>
-      api.post(`/questions/${projectId}/${qId}/responses`, { responder_name: 'Client', response_text: text }),
+      api.post(`/questions/${projectId}/${qId}/responses`, {
+        responder_name: user?.full_name || 'Client',
+        response_text: text,
+      }),
     onSuccess: (_, vars) => {
       setAnswerMap((prev) => ({ ...prev, [vars.qId]: '' }));
       queryClient.invalidateQueries({ queryKey: ['questions', projectId] });
-      showToast('Client response recorded & question marked answered.', 'success');
+      queryClient.invalidateQueries({ queryKey: ['requirements', projectId] });
+      queryClient.invalidateQueries({ queryKey: ['readiness', projectId] });
+      showToast('Response saved & related requirement updated.', 'success');
     },
   });
 
   const deleteQ = useMutation({
     mutationFn: async (qId: string) => api.delete(`/questions/${projectId}/${qId}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['questions', projectId] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['questions', projectId] });
+      queryClient.invalidateQueries({ queryKey: ['readiness', projectId] });
+    },
   });
+
+  const normalizePrio = (p: string): 'critical' | 'important' | 'optional' => {
+    if (p === 'high' || p === 'critical') return 'critical';
+    if (p === 'low' || p === 'optional') return 'optional';
+    return 'important';
+  };
+
+  const filteredQuestions =
+    prioFilter === 'all' ? questions : questions.filter((q) => normalizePrio(q.priority) === prioFilter);
+
+  const copyQuestions = (onlySelected: boolean) => {
+    const list = onlySelected ? questions.filter((q) => selectedIds.includes(q.id)) : filteredQuestions;
+    if (list.length === 0) {
+      showToast('No questions selected to copy.', 'info');
+      return;
+    }
+    const text = list
+      .map((q, idx) => `${idx + 1}. [${normalizePrio(q.priority).toUpperCase()}] ${q.question_text}`)
+      .join('\n');
+    navigator.clipboard.writeText(text);
+    showToast(`Copied ${list.length} question(s) to clipboard!`, 'success');
+  };
 
   return (
     <div className="space-y-6">
@@ -275,6 +311,15 @@ export const ClientQuestionsPage: React.FC = () => {
             value={customQ}
             onChange={(e) => setCustomQ(e.target.value)}
           />
+          <select
+            className="br-input sm:w-36"
+            value={customPrio}
+            onChange={(e) => setCustomPrio(e.target.value as any)}
+          >
+            <option value="critical">Critical</option>
+            <option value="important">Important</option>
+            <option value="optional">Optional</option>
+          </select>
           <button
             disabled={customQ.trim().length < 5 || addQ.isPending}
             onClick={() => addQ.mutate()}
@@ -285,26 +330,79 @@ export const ClientQuestionsPage: React.FC = () => {
         </div>
       )}
 
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5">
+          {(['all', 'critical', 'important', 'optional'] as const).map((p) => (
+            <button
+              key={p}
+              onClick={() => setPrioFilter(p)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold uppercase ${
+                prioFilter === p ? 'bg-emeraldAccent text-white' : 'br-card text-mutedOlive'
+              }`}
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={() => copyQuestions(true)} className="br-btn-secondary text-xs">
+            <Copy className="w-3.5 h-3.5" /> Copy Selected ({selectedIds.length})
+          </button>
+          <button onClick={() => copyQuestions(false)} className="br-btn-secondary text-xs">
+            <Copy className="w-3.5 h-3.5" /> Copy All Questions
+          </button>
+        </div>
+      </div>
+
       {isLoading ? (
         <div className="br-card h-40 animate-pulse" />
       ) : (
         <div className="space-y-4">
-          {questions.map((q) => (
+          {filteredQuestions.map((q) => {
+            const prio = normalizePrio(q.priority);
+            return (
             <div key={q.id} className="br-card p-5 space-y-3">
               <div className="flex items-start justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <span
-                      className={`px-2 py-0.5 rounded text-xs font-semibold uppercase ${
-                        q.status === 'answered' ? 'bg-softLime text-charcoal' : 'bg-[#FDF3EC] text-mutedOrange'
-                      }`}
-                    >
-                      {q.status}
-                    </span>
-                    <span className="text-xs text-mutedOlive capitalize">{q.category} • {q.priority}</span>
+                <div className="flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={selectedIds.includes(q.id)}
+                    onChange={(e) =>
+                      setSelectedIds((prev) =>
+                        e.target.checked ? [...prev, q.id] : prev.filter((id) => id !== q.id)
+                      )
+                    }
+                  />
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-bold uppercase ${
+                          prio === 'critical'
+                            ? 'bg-[#FDF3EC] text-[#C45B3B]'
+                            : prio === 'important'
+                            ? 'bg-[#FDF3EC] text-mutedOrange'
+                            : 'bg-ivory text-mutedOlive'
+                        }`}
+                      >
+                        {prio}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase ${
+                          q.status === 'answered' ? 'bg-softLime text-charcoal' : 'bg-ivory text-mutedOlive'
+                        }`}
+                      >
+                        {q.status === 'answered' ? 'Answered' : 'Pending'}
+                      </span>
+                      {q.requirement_title && (
+                        <span className="text-xs text-emeraldAccent font-medium">
+                          Related: {q.requirement_title}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="font-semibold text-base">{q.question_text}</h3>
+                    {q.context_reason && <p className="text-xs text-mutedOlive mt-1">Reason: {q.context_reason}</p>}
                   </div>
-                  <h3 className="font-semibold text-base">{q.question_text}</h3>
-                  {q.context_reason && <p className="text-xs text-mutedOlive mt-1">{q.context_reason}</p>}
                 </div>
                 {isDeveloper && (
                   <button onClick={() => deleteQ.mutate(q.id)} className="text-mutedOlive hover:text-mutedOrange">
@@ -341,7 +439,8 @@ export const ClientQuestionsPage: React.FC = () => {
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

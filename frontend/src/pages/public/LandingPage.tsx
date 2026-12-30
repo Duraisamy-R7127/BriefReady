@@ -10,6 +10,11 @@ import {
   GraduationCap,
   Mic,
   DollarSign,
+  Briefcase,
+  Building2,
+  UserCheck,
+  Kanban,
+  Laptop,
 } from 'lucide-react';
 
 export const LandingPage: React.FC = () => {
@@ -20,6 +25,45 @@ export const LandingPage: React.FC = () => {
     { step: '02', title: 'AI Classification', desc: 'Separate Confirmed facts from Unclear or Missing gaps.' },
     { step: '03', title: 'Client Sign-off', desc: 'Generate polished briefs, PDFs, and shareable approval links.' },
     { step: '04', title: 'Guided Delivery', desc: 'Plan milestones, detect scope creep, and learn as you build.' },
+  ];
+
+  const targetUsers = [
+    {
+      icon: GraduationCap,
+      title: 'Students & Student Project Teams',
+      desc: 'Clarify academic, final-year, and hackathon project requirements before writing code.',
+      points: ['Academic & final-year projects', 'Hackathon scoping', 'Requirement clarity'],
+    },
+    {
+      icon: Laptop,
+      title: 'Freelancers',
+      desc: 'Turn vague client messages into verified briefs and prevent unpaid rework.',
+      points: ['Client requirement clarification', 'Prevent scope confusion', 'Reduce unpaid rework'],
+    },
+    {
+      icon: Building2,
+      title: 'Small Agencies & Startups',
+      desc: 'Align product, design, and engineering around a single documented project baseline.',
+      points: ['Shared project understanding', 'Team coordination', 'Requirement documentation'],
+    },
+    {
+      icon: UserCheck,
+      title: 'Clients & Business Owners',
+      desc: 'Share ideas in plain language, answer focused questions, and approve clear briefs.',
+      points: ['Explain project ideas', 'Answer clarification questions', 'Review & approve briefs'],
+    },
+    {
+      icon: Kanban,
+      title: 'Project Managers & Dev Teams',
+      desc: 'Manage verified requirements, track milestones, and control scope changes.',
+      points: ['Manage requirements', 'Track tasks & milestones', 'Monitor scope & delivery'],
+    },
+    {
+      icon: Briefcase,
+      title: 'Software Development Companies',
+      desc: 'Convert unstructured client requests into structured briefs and predictable delivery.',
+      points: ['Structured project briefs', 'Improved project planning', 'Manage client expectations'],
+    },
   ];
 
   const highlights = [
@@ -214,6 +258,43 @@ export const LandingPage: React.FC = () => {
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* Target Users Section */}
+      <section className="py-16 bg-white border-t border-warmBorder dark:bg-darkSurface dark:border-[#3A4238]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="max-w-2xl mb-12">
+            <p className="text-xs font-semibold uppercase tracking-wider text-emeraldAccent mb-2">
+              Built For Every Delivery Team
+            </p>
+            <h2 className="text-3xl font-bold">Who uses BriefReady?</h2>
+            <p className="text-sm text-mutedOlive dark:text-[#A5AA9E] mt-2">
+              Designed for anyone turning unstructured project ideas into verified specifications and successful software.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {targetUsers.map((u) => {
+              const Icon = u.icon;
+              return (
+                <div key={u.title} className="br-card-interactive p-6 space-y-3">
+                  <div className="w-10 h-10 rounded-lg bg-softLime/70 text-emeraldAccent flex items-center justify-center dark:bg-emeraldAccent/20">
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <h3 className="font-bold text-base">{u.title}</h3>
+                  <p className="text-sm text-mutedOlive dark:text-[#A5AA9E]">{u.desc}</p>
+                  <ul className="space-y-1 text-xs text-mutedOlive dark:text-[#B5BAAD] pt-1">
+                    {u.points.map((pt) => (
+                      <li key={pt} className="flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emeraldAccent shrink-0" />
+                        <span>{pt}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </section>
 

@@ -54,6 +54,9 @@ export interface RequirementItem {
   source: string;
   ai_rationale: string;
   is_confirmed_by_human: boolean;
+  original_quote?: string;
+  verification_status?: 'verified' | 'unsupported' | 'unverified' | 'human_confirmed';
+  confidence_score?: number;
   created_at: string;
 }
 
@@ -61,10 +64,11 @@ export interface ClarificationQuestion {
   id: string;
   project_id: string;
   requirement_id: string | null;
+  requirement_title?: string;
   question_text: string;
   context_reason: string;
   category: string;
-  priority: 'high' | 'medium' | 'low';
+  priority: 'critical' | 'important' | 'optional' | 'high' | 'medium' | 'low';
   status: 'open' | 'answered' | 'dismissed';
   is_custom: boolean;
   created_at: string;
