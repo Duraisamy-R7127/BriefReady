@@ -51,6 +51,7 @@ export const ProjectBriefPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['brief', projectId] });
       showToast(`Project Brief v${res.brief.current_version} generated (${res.ai_mode} mode).`, 'success');
     },
+    onError: (err: any) => showToast(err.response?.data?.detail || 'Brief generation failed.', 'error'),
   });
 
   const saveMutation = useMutation({

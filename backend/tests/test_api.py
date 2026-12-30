@@ -8,6 +8,7 @@ _tmp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _tmp_db.close()
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_db.name}"
 os.environ["RATE_LIMIT_PER_MINUTE"] = "500"
+os.environ["GEMINI_API_KEY"] = ""
 
 from app.main import app  # noqa: E402
 from app.core.rate_limit import rate_limiter  # noqa: E402
@@ -487,6 +488,12 @@ def test_evidence_verification_readiness_and_priority_questions():
                 classification="confirmed",
                 original_quote="nonexistent quote",
             ),
+            AnalyzedRequirementItem(
+                title="Modern Design",
+                description="Modern UI",
+                classification="confirmed",
+                original_quote="modern",
+            ),
         ]
     )
     checked = _enforce_evidence_rules(sample, orig)
@@ -494,6 +501,7 @@ def test_evidence_verification_readiness_and_priority_questions():
     assert checked.functional_requirements[0].classification == "confirmed"
     assert checked.functional_requirements[1].verification_status == "unsupported"
     assert checked.functional_requirements[1].classification == "unclear"
+    assert checked.functional_requirements[2].classification == "unclear"
 
     # Empty project readiness
     c_headers = _register_and_login("ev_client@example.com", "Ev Client", role="client")

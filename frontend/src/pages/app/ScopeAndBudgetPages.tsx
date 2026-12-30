@@ -27,6 +27,7 @@ export const ScopeChangeDetectorPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['scope-changes', projectId] });
       showToast('Scope change impact analysis generated.', 'success');
     },
+    onError: (err: any) => showToast(err.response?.data?.detail || 'Scope change analysis failed.', 'error'),
   });
 
   const decisionMutation = useMutation({
@@ -251,10 +252,20 @@ export const BudgetEstimatorPage: React.FC = () => {
               </h2>
             </div>
             <div className="text-right">
-              <p className="text-xs font-semibold uppercase text-mutedOlive">Estimated Effort</p>
+              <p className="text-xs font-semibold uppercase text-mutedOlive">Estimated Effort & Range</p>
               <p className="text-xl font-bold">{latest.estimated_hours} hrs</p>
+              <p className="text-xs text-mutedOlive">
+                Range: {latest.currency} {Math.round(Number(latest.total_estimated_cost) * 0.85).toLocaleString()} –{' '}
+                {latest.currency} {Math.round(Number(latest.total_estimated_cost) * 1.25).toLocaleString()}
+              </p>
             </div>
           </div>
+
+          {latest.notes && (
+            <p className="text-xs text-mutedOlive bg-ivory dark:bg-[#222721] p-3 rounded-lg">
+              <strong>Explanation & Assumptions:</strong> {latest.notes}
+            </p>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-sm">

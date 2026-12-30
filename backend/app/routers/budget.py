@@ -65,6 +65,13 @@ def calculate_budget_estimate(
         {"category": "QA Testing & Deployment", "hours": qa_hours, "cost": round(qa_hours * rate, 2)},
     ]
     total_cost = round(sum(item["cost"] for item in breakdown), 2)
+    min_cost = round(total_cost * 0.85, 2)
+    max_cost = round(total_cost * 1.25, 2)
+    explanation = (
+        f"Approximate estimate based on {feature_count} feature(s), {payload.complexity} complexity (×{mult}), "
+        f"{payload.integration_count} integration(s), team size {payload.team_size}, at {payload.currency} {rate}/hr. "
+        f"Estimated range: {payload.currency} {min_cost:,.2f} – {payload.currency} {max_cost:,.2f}."
+    )
 
     est = BudgetEstimate(
         project_id=project_id,
@@ -78,7 +85,7 @@ def calculate_budget_estimate(
         currency=payload.currency,
         breakdown=breakdown,
         total_estimated_cost=total_cost,
-        notes=payload.notes or "Approximate estimate only. Not a guaranteed quotation.",
+        notes=f"{explanation} {payload.notes}".strip(),
     )
     db.add(est)
     log_activity(

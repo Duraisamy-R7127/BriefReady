@@ -4,6 +4,7 @@ import math
 import re
 from typing import Any, Dict, List, Tuple
 import httpx
+from fastapi import HTTPException
 
 from app.core.config import get_settings
 from app.schemas.all_schemas import AIAnalysisStructuredOutput
@@ -98,11 +99,23 @@ def verify_quote_in_request(quote: str, original_text: str) -> bool:
     return len(norm_q) >= 3 and norm_q in norm_orig
 
 
+VAGUE_TERMS = {"modern", "fast", "quick", "quickly", "secure", "user-friendly", "intuitive", "scalable", "nice", "good", "clean"}
+
+
 def _enforce_evidence_rules(output: AIAnalysisStructuredOutput, original_text: str) -> AIAnalysisStructuredOutput:
     for req in [*output.functional_requirements, *output.non_functional_requirements]:
         has_quote = verify_quote_in_request(req.original_quote, original_text)
-        if has_quote:
+        quote_words = set(re.findall(r"[a-z-]+", (req.original_quote or "").lower()))
+        is_only_vague = bool(quote_words) and quote_words.issubset(VAGUE_TERMS)
+        if has_quote and not is_only_vague:
             req.verification_status = "verified"
+        elif has_quote and is_only_vague:
+            req.verification_status = "verified"
+            if req.classification == "confirmed":
+                req.classification = "unclear"
+                req.ai_rationale = (
+                    f"{req.ai_rationale} [Flagged: Supporting quote uses vague term(s) requiring clarification.]"
+                ).strip()
         else:
             req.verification_status = "unsupported"
             if req.classification == "confirmed":
@@ -171,7 +184,13 @@ Return JSON matching this schema:
         parsed = AIAnalysisStructuredOutput.model_validate(raw_json)
         return _enforce_evidence_rules(parsed, raw_text), mode
     except Exception as exc:
-        logger.warning("Gemini analyze_project_request failed (%s); using Demo Mode fallback.", exc)
+        if get_settings().is_gemini_configured:
+            logger.error("Gemini analyze_project_request failed: %s", exc)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Gemini AI analysis failed: {exc}. Check GEMINI_API_KEY, model availability, or quota.",
+            )
+        logger.info("GEMINI_API_KEY not configured; using clearly labelled Demo Mode.")
         # Clearly labelled Demo Mode deterministic extraction using verbatim quotes from raw_text
         sentences = [s.strip() for s in re.split(r"[.\n;]+", raw_text) if len(s.strip()) > 10]
         func_reqs = []
@@ -290,7 +309,10 @@ constraints (list[str]), risks (list[str]), deliverables (list[str]), acceptance
     try:
         data, mode = await _call_gemini_json(prompt, "You are a principal software architect writing a client-ready project brief.")
         return data, mode
-    except Exception:
+    except Exception as exc:
+        if get_settings().is_gemini_configured:
+            logger.error("Gemini generate_brief_content failed: %s", exc)
+            raise HTTPException(status_code=502, detail=f"Gemini brief generation failed: {exc}")
         return {
             "executive_summary": f"{project_title} is a {category} initiative designed for {target_audience or 'end users'}. This brief consolidates {len(confirmed_reqs)} confirmed requirements and {len(answered_qa)} client clarifications into an actionable delivery baseline (Demo Mode).",
             "problem_statement": f"Stakeholders need a structured, reliable {category.lower()} platform that eliminates manual handoffs and ensures predictable delivery.",
@@ -340,7 +362,10 @@ change_proposal (string).
 """
     try:
         return await _call_gemini_json(prompt, "You are a technical project manager evaluating scope changes.")
-    except Exception:
+    except Exception as exc:
+        if get_settings().is_gemini_configured:
+            logger.error("Gemini analyze_scope_change_ai failed: %s", exc)
+            raise HTTPException(status_code=502, detail=f"Gemini scope analysis failed: {exc}")
         sentences = [s.strip() for s in re.split(r"[.\n]+", new_request_text) if len(s.strip()) > 8]
         baseline_lower = " ".join(baseline_reqs).lower()
         new_items, dup_items = [], []
@@ -383,7 +408,10 @@ action_items (list[{{"description": "string", "owner_name": "string"}}]).
 """
     try:
         return await _call_gemini_json(prompt, "You are an expert technical product manager summarizing a client meeting.")
-    except Exception:
+    except Exception as exc:
+        if get_settings().is_gemini_configured:
+            logger.error("Gemini analyze_meeting_transcript_ai failed: %s", exc)
+            raise HTTPException(status_code=502, detail=f"Gemini meeting analysis failed: {exc}")
         lines = [l.strip() for l in transcript.splitlines() if len(l.strip()) > 10]
         return {
             "summary": f"Demo Mode summary for '{title}': Reviewed project priorities across {len(lines)} discussion points.",
@@ -437,7 +465,10 @@ Return JSON:
     try:
         data, mode = await _call_gemini_json(prompt, "You are a senior engineering mentor creating a hands-on project guide.")
         return data.get("steps", []), mode
-    except Exception:
+    except Exception as exc:
+        if get_settings().is_gemini_configured:
+            logger.error("Gemini generate_learning_roadmap_ai failed: %s", exc)
+            raise HTTPException(status_code=502, detail=f"Gemini learning guide generation failed: {exc}")
         req_preview = requirements[0] if requirements else f"core {project_title} workflow"
         titles = [
             "Project Understanding",

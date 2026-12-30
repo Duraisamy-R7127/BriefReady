@@ -65,6 +65,22 @@ export const FinalSubmissionPortalPage: React.FC = () => {
     }
   };
 
+  const downloadFile = async (kind: 'source_zip' | 'project_pdf' | 'ppt', defaultName: string) => {
+    try {
+      const res = await api.get(`/submissions/${projectId}/download/${kind}`, { responseType: 'blob' });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = defaultName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      showToast(err.response?.data?.detail || 'Download failed.', 'error');
+    }
+  };
+
   const clientDecisionMutation = useMutation({
     mutationFn: async (decision: 'accepted' | 'corrections_requested') =>
       (await api.post(`/submissions/${projectId}/client-decision`, { decision, feedback: clientFeedback })).data,
@@ -131,6 +147,38 @@ export const FinalSubmissionPortalPage: React.FC = () => {
             {sub.submission_notes && (
               <div className="p-3.5 rounded-lg bg-ivory dark:bg-[#222721] text-sm">
                 <strong>Developer Notes:</strong> {sub.submission_notes}
+              </div>
+            )}
+
+            {(sub.source_zip_path || sub.project_pdf_path || sub.ppt_path) && (
+              <div className="flex flex-wrap gap-2">
+                {sub.source_zip_path && (
+                  <button
+                    type="button"
+                    onClick={() => downloadFile('source_zip', 'source-code.zip')}
+                    className="br-btn-secondary text-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download Source (.zip)
+                  </button>
+                )}
+                {sub.project_pdf_path && (
+                  <button
+                    type="button"
+                    onClick={() => downloadFile('project_pdf', 'project-report.pdf')}
+                    className="br-btn-secondary text-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download Report (.pdf)
+                  </button>
+                )}
+                {sub.ppt_path && (
+                  <button
+                    type="button"
+                    onClick={() => downloadFile('ppt', 'presentation.pptx')}
+                    className="br-btn-secondary text-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download Presentation
+                  </button>
+                )}
               </div>
             )}
 
@@ -248,12 +296,18 @@ export const FinalSubmissionPortalPage: React.FC = () => {
                 />
               </label>
               {existingPath && (
-                <a
-                  href={`/api/submissions/${projectId}/download/${kind}`}
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadFile(
+                      kind,
+                      kind === 'source_zip' ? 'source-code.zip' : kind === 'project_pdf' ? 'project-report.pdf' : 'presentation.pptx'
+                    )
+                  }
                   className="text-xs text-emeraldAccent inline-flex items-center gap-1 hover:underline"
                 >
-                  <Download className="w-3 h-3" /> Uploaded
-                </a>
+                  <Download className="w-3 h-3" /> Download Uploaded
+                </button>
               )}
             </div>
           ))}

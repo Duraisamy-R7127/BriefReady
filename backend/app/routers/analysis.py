@@ -142,8 +142,18 @@ async def submit_and_analyze_request(
             first_unclear_id = r.id
         created_reqs += 1
 
+    existing_q_texts = {
+        q.question_text.strip().lower()
+        for q in db.query(ClarificationQuestion)
+        .filter(ClarificationQuestion.project_id == project_id)
+        .all()
+    }
     created_qs = 0
     for q in analysis.clarification_questions:
+        q_text = q.get("question_text", "Please clarify this requirement.").strip()
+        if q_text.lower() in existing_q_texts:
+            continue
+        existing_q_texts.add(q_text.lower())
         raw_prio = q.get("priority", "important").lower()
         norm_prio = {"high": "critical", "medium": "important", "low": "optional"}.get(raw_prio, raw_prio)
         if norm_prio not in {"critical", "important", "optional"}:
@@ -151,7 +161,7 @@ async def submit_and_analyze_request(
         cq = ClarificationQuestion(
             project_id=project_id,
             requirement_id=first_unclear_id,
-            question_text=q.get("question_text", "Please clarify this requirement."),
+            question_text=q_text,
             context_reason=q.get("context_reason", ""),
             category=q.get("category", "general"),
             priority=norm_prio,
